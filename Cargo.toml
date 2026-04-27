@@ -1,0 +1,9 @@
+[package]
+name = "credis"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tokio = { version = "1.52.1", features = ["full"] }
+bytes = "1"          # Efficient byte buffer manipulation
+thiserror = "1"      # Ergonomic error types
