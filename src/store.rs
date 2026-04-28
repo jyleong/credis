@@ -1,10 +1,11 @@
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 // Data Types
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum CredisValue {
     String(String),
     List(VecDeque<String>),
@@ -12,6 +13,7 @@ pub enum CredisValue {
 }
 
 // Entry
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CredisEntry {
     value: CredisValue,
     // Optional expiry time in seconds
@@ -33,6 +35,8 @@ impl CredisEntry {
 }
 
 // Store
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CredisStore {
     data: HashMap<String, CredisEntry>,
 }
@@ -74,6 +78,11 @@ impl CredisStore {
         );
     }
 
+    pub fn remove(&mut self, key: &str) -> Option<CredisEntry> {
+        let result = self.data.remove(key);
+        return result;
+    }
+
     pub fn del(&mut self, keys: &[String]) -> usize {
         keys.iter()
             .filter(|k| self.data.remove(k.as_str()).is_some())
@@ -94,8 +103,8 @@ impl CredisStore {
             .collect()
     }
 
-    pub fn rpush(&mut self, key: String, values: Vec<String>) -> Result<usize, &'static str> {
-        let credis_entry = self.data.entry(key).or_insert_with(|| CredisEntry {
+    pub fn rpush(&mut self, key: &str, values: Vec<String>) -> Result<usize, &'static str> {
+        let credis_entry = self.data.entry(key.to_string()).or_insert_with(|| CredisEntry {
             value: CredisValue::List(VecDeque::new()),
             expiry: None,
         });
@@ -112,8 +121,8 @@ impl CredisStore {
         }
     }
 
-    pub fn lpush(&mut self, key: String, values: Vec<String>) -> Result<usize, &'static str> {
-        let credis_entry = self.data.entry(key).or_insert_with(|| CredisEntry {
+    pub fn lpush(&mut self, key: &str, values: Vec<String>) -> Result<usize, &'static str> {
+        let credis_entry = self.data.entry(key.to_string()).or_insert_with(|| CredisEntry {
             value: CredisValue::List(VecDeque::new()),
             expiry: None,
         });
@@ -153,6 +162,70 @@ impl CredisStore {
             },
         }
     }
+
+    pub fn hset(&mut self, key: &str, field: &str, value: String) -> Result<bool, &'static str> {
+        let credis_entry = self.data.entry(key.to_string()).or_insert_with(|| CredisEntry {
+            value: CredisValue::HashMap(HashMap::new()),
+            expiry: None,
+        });
+
+        match &mut credis_entry.value {
+            CredisValue::HashMap(map) => {
+                let is_new_field = map.insert(field.to_string(), value).is_none();
+                Ok(is_new_field)
+            }
+            _ => Err("WRONGTYPE Operation against a key holding the wrong kind of value"),
+        }
+    }
+
+    pub fn hget(&mut self, key: &str, field: &str) -> Result<Option<&String>, &'static str> {
+        match self.data.get(key) {
+            None => Ok(None),
+            Some(store_value) => match &store_value.value {
+                CredisValue::HashMap(hash) => Ok(hash.get(field)),
+                _ => Err("WRONGTYPE Operation against a key holding the wrong kind of value"),
+            },
+        }
+    }
+
+    pub fn hdel(&mut self, key: &str, fields: Vec<String>) -> Result<i32, &'static str> {
+        match self.data.get_mut(key) {
+            None => Ok(0),
+            Some(store_value) => match &mut store_value.value {
+                CredisValue::HashMap(hash) => {
+                    let mut deleted_count = 0;
+                    for field in fields {
+                        if hash.remove(&field).is_some() {
+                            deleted_count += 1;
+                        }
+                    }
+                    Ok(deleted_count)
+                }
+                _ => Err("WRONGTYPE Operation against a key holding the wrong kind of value"),
+            },
+        }
+    }
+
+    pub fn hlen(&mut self, key: &str) -> Result<usize, &'static str> {
+        match self.data.get(key) {
+            None => Ok(0),
+            Some(store_value) => match &store_value.value {
+                CredisValue::HashMap(map) => Ok(map.len()),
+                _ => Err("WRONGTYPE Operation against a key holding the wrong kind of value"),
+            },
+        }
+    }
+
+    pub fn hgetall(&self, key: &str) -> Result<Option<&HashMap<String, String>>, &'static str> {
+        match self.data.get(key) {
+            None => Ok(None),
+            Some(store_value) => match &store_value.value {
+                CredisValue::HashMap(hash) => Ok(Some(hash)),
+                _ => Err("WRONGTYPE Operation against a key holding the wrong kind of value"),
+            },
+        }
+    }
+
 }
 
 #[cfg(test)]
@@ -314,7 +387,7 @@ mod tests {
     fn test_rpush_creates_new_list() {
         let mut storage = CredisStore::new();
 
-        let len = storage.rpush("mylist".to_string(), vec!["a".to_string(), "b".to_string()]).unwrap();
+        let len = storage.rpush("mylist", vec!["a".to_string(), "b".to_string()]).unwrap();
 
         assert_eq!(len, 2);
     }
@@ -322,9 +395,9 @@ mod tests {
     #[test]
     fn test_rpush_appends_to_existing_list() {
         let mut storage = CredisStore::new();
-        storage.rpush("mylist".to_string(), vec!["a".to_string()]).unwrap();
+        storage.rpush("mylist", vec!["a".to_string()]).unwrap();
 
-        let len = storage.rpush("mylist".to_string(), vec!["b".to_string(), "c".to_string()]).unwrap();
+        let len = storage.rpush("mylist", vec!["b".to_string(), "c".to_string()]).unwrap();
 
         assert_eq!(len, 3);
         // Verify order via lrange
@@ -337,7 +410,7 @@ mod tests {
         let mut storage = CredisStore::new();
         storage.set("strkey".to_string(), CredisValue::String("v".to_string()), None);
 
-        let result = storage.rpush("strkey".to_string(), vec!["x".to_string()]);
+        let result = storage.rpush("strkey", vec!["x".to_string()]);
 
         assert!(result.is_err());
     }
@@ -348,7 +421,7 @@ mod tests {
     fn test_lpush_creates_new_list() {
         let mut storage = CredisStore::new();
 
-        let len = storage.lpush("mylist".to_string(), vec!["a".to_string(), "b".to_string()]).unwrap();
+        let len = storage.lpush("mylist", vec!["a".to_string(), "b".to_string()]).unwrap();
 
         assert_eq!(len, 2);
     }
@@ -356,9 +429,9 @@ mod tests {
     #[test]
     fn test_lpush_prepends_in_order() {
         let mut storage = CredisStore::new();
-        storage.lpush("mylist".to_string(), vec!["c".to_string()]).unwrap();
-        storage.lpush("mylist".to_string(), vec!["b".to_string()]).unwrap();
-        storage.lpush("mylist".to_string(), vec!["a".to_string()]).unwrap();
+        storage.lpush("mylist", vec!["c".to_string()]).unwrap();
+        storage.lpush("mylist", vec!["b".to_string()]).unwrap();
+        storage.lpush("mylist", vec!["a".to_string()]).unwrap();
 
         let items = storage.lrange("mylist", 0, -1).unwrap();
         assert_eq!(items, vec!["a", "b", "c"]);
@@ -369,7 +442,7 @@ mod tests {
         let mut storage = CredisStore::new();
         storage.set("strkey".to_string(), CredisValue::String("v".to_string()), None);
 
-        let result = storage.lpush("strkey".to_string(), vec!["x".to_string()]);
+        let result = storage.lpush("strkey", vec!["x".to_string()]);
 
         assert!(result.is_err());
     }
@@ -379,7 +452,7 @@ mod tests {
     #[test]
     fn test_lrange_full_range() {
         let mut storage = CredisStore::new();
-        storage.rpush("l".to_string(), vec!["a".to_string(), "b".to_string(), "c".to_string()]).unwrap();
+        storage.rpush("l", vec!["a".to_string(), "b".to_string(), "c".to_string()]).unwrap();
 
         let items = storage.lrange("l", 0, -1).unwrap();
         assert_eq!(items, vec!["a", "b", "c"]);
@@ -388,7 +461,7 @@ mod tests {
     #[test]
     fn test_lrange_partial_range() {
         let mut storage = CredisStore::new();
-        storage.rpush("l".to_string(), vec!["a".to_string(), "b".to_string(), "c".to_string()]).unwrap();
+        storage.rpush("l", vec!["a".to_string(), "b".to_string(), "c".to_string()]).unwrap();
 
         let items = storage.lrange("l", 0, 1).unwrap();
         assert_eq!(items, vec!["a", "b"]);
@@ -397,7 +470,7 @@ mod tests {
     #[test]
     fn test_lrange_negative_indices() {
         let mut storage = CredisStore::new();
-        storage.rpush("l".to_string(), vec!["a".to_string(), "b".to_string(), "c".to_string()]).unwrap();
+        storage.rpush("l", vec!["a".to_string(), "b".to_string(), "c".to_string()]).unwrap();
 
         let items = storage.lrange("l", -2, -1).unwrap();
         assert_eq!(items, vec!["b", "c"]);
@@ -406,7 +479,7 @@ mod tests {
     #[test]
     fn test_lrange_out_of_bounds_returns_empty() {
         let mut storage = CredisStore::new();
-        storage.rpush("l".to_string(), vec!["a".to_string()]).unwrap();
+        storage.rpush("l", vec!["a".to_string()]).unwrap();
 
         let items = storage.lrange("l", 5, 10).unwrap();
         assert!(items.is_empty());
@@ -427,5 +500,220 @@ mod tests {
 
         let result = storage.lrange("strkey", 0, -1);
         assert!(result.is_err());
+    }
+
+    // ── remove ───────────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_remove_existing_key_returns_entry() {
+        let mut storage = CredisStore::new();
+        storage.set("k".to_string(), CredisValue::String("v".to_string()), None);
+
+        let entry = storage.remove("k");
+
+        assert!(entry.is_some());
+        assert!(storage.get("k").is_none());
+    }
+
+    #[test]
+    fn test_remove_nonexistent_key_returns_none() {
+        let mut storage = CredisStore::new();
+
+        let entry = storage.remove("ghost");
+
+        assert!(entry.is_none());
+    }
+
+    #[test]
+    fn test_remove_returns_correct_value() {
+        let mut storage = CredisStore::new();
+        storage.set("k".to_string(), CredisValue::String("hello".to_string()), None);
+
+        let entry = storage.remove("k").unwrap();
+
+        match entry.value {
+            CredisValue::String(s) => assert_eq!(s, "hello"),
+            _ => panic!("Expected string value"),
+        }
+    }
+
+    // ── hset ─────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_hset_creates_new_field_returns_true() {
+        let mut storage = CredisStore::new();
+
+        let is_new = storage.hset("myhash", "field1", "value1".to_string()).unwrap();
+
+        assert!(is_new);
+    }
+
+    #[test]
+    fn test_hset_overwrites_existing_field_returns_false() {
+        let mut storage = CredisStore::new();
+        storage.hset("myhash", "field1", "v1".to_string()).unwrap();
+
+        let is_new = storage.hset("myhash", "field1", "v2".to_string()).unwrap();
+
+        assert!(!is_new);
+    }
+
+    #[test]
+    fn test_hset_wrong_type_returns_error() {
+        let mut storage = CredisStore::new();
+        storage.set("strkey".to_string(), CredisValue::String("v".to_string()), None);
+
+        let result = storage.hset("strkey", "f", "v".to_string());
+
+        assert!(result.is_err());
+    }
+
+    // ── hget ─────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_hget_existing_field() {
+        let mut storage = CredisStore::new();
+        storage.hset("myhash", "name", "alice".to_string()).unwrap();
+
+        let val = storage.hget("myhash", "name").unwrap();
+
+        assert_eq!(val, Some(&"alice".to_string()));
+    }
+
+    #[test]
+    fn test_hget_missing_field_returns_none() {
+        let mut storage = CredisStore::new();
+        storage.hset("myhash", "name", "alice".to_string()).unwrap();
+
+        let val = storage.hget("myhash", "nosuchfield").unwrap();
+
+        assert!(val.is_none());
+    }
+
+    #[test]
+    fn test_hget_missing_key_returns_none() {
+        let mut storage = CredisStore::new();
+
+        let val = storage.hget("nokey", "field").unwrap();
+
+        assert!(val.is_none());
+    }
+
+    #[test]
+    fn test_hget_wrong_type_returns_error() {
+        let mut storage = CredisStore::new();
+        storage.set("strkey".to_string(), CredisValue::String("v".to_string()), None);
+
+        let result = storage.hget("strkey", "field");
+
+        assert!(result.is_err());
+    }
+
+    // ── hdel ─────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_hdel_existing_fields() {
+        let mut storage = CredisStore::new();
+        storage.hset("myhash", "f1", "v1".to_string()).unwrap();
+        storage.hset("myhash", "f2", "v2".to_string()).unwrap();
+
+        let count = storage
+            .hdel("myhash", vec!["f1".to_string(), "f2".to_string()])
+            .unwrap();
+
+        assert_eq!(count, 2);
+        assert!(storage.hget("myhash", "f1").unwrap().is_none());
+        assert!(storage.hget("myhash", "f2").unwrap().is_none());
+    }
+
+    #[test]
+    fn test_hdel_nonexistent_field_not_counted() {
+        let mut storage = CredisStore::new();
+        storage.hset("myhash", "f1", "v1".to_string()).unwrap();
+
+        let count = storage
+            .hdel("myhash", vec!["f1".to_string(), "ghost".to_string()])
+            .unwrap();
+
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn test_hdel_missing_key_returns_zero() {
+        let mut storage = CredisStore::new();
+
+        let count = storage.hdel("nokey", vec!["f".to_string()]).unwrap();
+
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn test_hdel_wrong_type_returns_error() {
+        let mut storage = CredisStore::new();
+        storage.set("strkey".to_string(), CredisValue::String("v".to_string()), None);
+
+        let result = storage.hdel("strkey", vec!["f".to_string()]);
+
+        assert!(result.is_err());
+    }
+
+    // ── hlen ─────────────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_hlen_returns_field_count() {
+        let mut storage = CredisStore::new();
+        storage.hset("myhash", "f1", "v1".to_string()).unwrap();
+        storage.hset("myhash", "f2", "v2".to_string()).unwrap();
+
+        let len = storage.hlen("myhash").unwrap();
+
+        assert_eq!(len, 2);
+    }
+
+    #[test]
+    fn test_hlen_missing_key_returns_zero() {
+        let mut storage = CredisStore::new();
+
+        assert_eq!(storage.hlen("nokey").unwrap(), 0);
+    }
+
+    #[test]
+    fn test_hlen_wrong_type_returns_error() {
+        let mut storage = CredisStore::new();
+        storage.set("strkey".to_string(), CredisValue::String("v".to_string()), None);
+
+        assert!(storage.hlen("strkey").is_err());
+    }
+
+    // ── hgetall ──────────────────────────────────────────────────────────────
+
+    #[test]
+    fn test_hgetall_returns_all_fields() {
+        let mut storage = CredisStore::new();
+        storage.hset("myhash", "name", "alice".to_string()).unwrap();
+        storage.hset("myhash", "age", "30".to_string()).unwrap();
+
+        let map = storage.hgetall("myhash").unwrap().unwrap();
+
+        assert_eq!(map.get("name"), Some(&"alice".to_string()));
+        assert_eq!(map.get("age"), Some(&"30".to_string()));
+        assert_eq!(map.len(), 2);
+    }
+
+    #[test]
+    fn test_hgetall_missing_key_returns_none() {
+        let storage = CredisStore::new();
+
+        let result = storage.hgetall("nokey").unwrap();
+
+        assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_hgetall_wrong_type_returns_error() {
+        let mut storage = CredisStore::new();
+        storage.set("strkey".to_string(), CredisValue::String("v".to_string()), None);
+
+        assert!(storage.hgetall("strkey").is_err());
     }
 }

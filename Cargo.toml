@@ -7,3 +7,4 @@ edition = "2024"
 tokio = { version = "1.52.1", features = ["full"] }
 bytes = "1"          # Efficient byte buffer manipulation
 thiserror = "1"      # Ergonomic error types
+serde = { version = "1.0", features = ["derive"] }
