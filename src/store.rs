@@ -15,9 +15,9 @@ pub enum CredisValue {
 // Entry
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CredisEntry {
-    value: CredisValue,
+    pub value: CredisValue,
     // Optional expiry time in seconds
-    expiry: Option<u64>,
+    pub expiry: Option<u64>,
 }
 
 impl CredisEntry {
