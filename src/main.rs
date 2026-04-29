@@ -1,10 +1,12 @@
 
 use tokio::net::{TcpListener, TcpStream};
-use tokio::io::{AsyncReadExt, BufReader, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 use credis::resp::RespValue;
 use credis::commands::Command;
 use credis::store::{CredisStore, CredisValue};
+use std::fs::File;
+use std::io::BufReader;
 use std::sync::Arc;
 
 // Type alias for shared database
@@ -15,12 +17,47 @@ const DB_PATH: &str = "backup.db";
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db: SharedDB = Arc::new(Mutex::new(CredisStore::new()));
     let listener = TcpListener::bind("127.0.0.1:8080").await.unwrap();
+    println!("Credis Server is runnong on port 8080");
+
+    // try to open up the DB file if exists and load data
+
+    let storage = match File::open(DB_PATH) {
+        Ok(file) => {
+            let reader = BufReader::new(file);
+            match bincode::deserialize_from(reader) {
+                Ok(deserialized) => {
+                    println!("Database loaded from snapshot.");
+                    deserialized
+                }
+                Err(e) => {
+                    eprintln!("Failed to deserialize DB snapshot: {}", e);
+                    CredisStore::new()
+                }
+            }
+        }
+        Err(_) => {
+            println!("No existing DB snapshot found. Starting with an empty database.");
+            CredisStore::new()
+        }
+    };
+
+     // Spawn a background task to periodically save the DB snapshot
+     let db_saving = Arc::clone(&db);
+     tokio::spawn(async move {
+         let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+         loop {
+             interval.tick().await;
+             save_db_snapshot(&db_saving).await;
+         }
+     });
+
+    let db = Arc::new(Mutex::new(storage));
     loop {
         let (socket, addr) = listener.accept().await?;
         println!("New connection from {}", addr);
-        let db = Arc::clone(&db);
+        let db_clone = Arc::clone(&db);
         tokio::spawn(async move {
-            if let Err(e) = handle_connection(socket, db).await {
+            if let Err(e) = handle_connection(socket, db_clone).await {
                 eprintln!("Error processing connection from {}: {}", addr, e);
             }
         });
@@ -28,20 +65,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn handle_connection(mut socket: TcpStream, db: SharedDB) -> std::io::Result<()> {
-    let (reader, mut writer) = socket.into_split();
-    let mut reader = BufReader::new(reader);
+    //let (reader, mut writer) = socket.into_split();
+    //let mut reader = BufReader::new(reader);
     let mut buf = [0u8; 1024];
 
     loop {
 
         // analyze this:
-        let n = reader.read(&mut buf).await?;
+        let n = socket.read(&mut buf).await?;
         if n == 0 { return Ok(()); } // client disconnected
 
         let input = match std::str::from_utf8(&buf[..n]) {
             Ok(s) => s,
             Err(_) => {
-                writer.write_all(b"-ERR invalid UTF-8\r\n").await?;
+                socket.write_all(b"-ERR invalid UTF-8\r\n").await?;
                 continue;
             }
         };
@@ -49,7 +86,7 @@ async fn handle_connection(mut socket: TcpStream, db: SharedDB) -> std::io::Resu
         let resp_value = match RespValue::parse(input) {
             Ok(v) => v,
             Err(_) => {
-                writer.write_all(b"-ERR parse error\r\n").await?;
+                socket.write_all(b"-ERR parse error\r\n").await?;
                 continue;
             }
         };
@@ -65,7 +102,7 @@ async fn handle_connection(mut socket: TcpStream, db: SharedDB) -> std::io::Resu
                 })
                 .collect(),
             _ => {
-                writer.write_all(b"-ERR expected array\r\n").await?;
+                socket.write_all(b"-ERR expected array\r\n").await?;
                 continue;
             }
         };
@@ -75,14 +112,14 @@ async fn handle_connection(mut socket: TcpStream, db: SharedDB) -> std::io::Resu
             Ok(cmd) => cmd,
             Err(e) => {
                 let msg = format!("-ERR {:?}\r\n", e);
-                writer.write_all(msg.as_bytes()).await?;
+                socket.write_all(msg.as_bytes()).await?;
                 continue;
             }
         };
 
         // execute
         let response = execute(command, &db).await;
-        writer.write_all(response.serialize().as_bytes()).await?
+        socket.write_all(response.serialize().as_bytes()).await?
     }
 }
 
@@ -170,6 +207,37 @@ async fn execute(command: Command, db: &SharedDB) -> RespValue {
             Err(e) => RespValue::Error(e.to_string()),
         },
 
-        Command::Save => RespValue::SimpleString("OK".to_string()),
+        Command::Save => {
+            // save snapshow
+            save_db_snapshot(&db).await;
+            RespValue::SimpleString("OK".to_string())
+        },
     }
+}
+
+async fn save_db_snapshot(db: &SharedDB) {
+    // Lock DB here to ensure a consistent state before saving
+    println!("Saving DB snapshot...");
+
+    let db_lock = db.lock().await;
+    
+    let db_clone = Arc::clone(db);
+    let path = DB_PATH.to_string();
+
+    drop(db_lock);
+    let handle = tokio::task::spawn_blocking(move || {
+        // We must lock the mutex here inside the synchronous context.
+        let db_lock = db_clone.blocking_lock();
+        let file = File::create(path).expect("Failed to create db file");
+        bincode::serialize_into(file, &*db_lock).expect("Failed to serialize db");
+    });
+
+    // Wait for the saving to complete.
+    if let Err(e) = handle.await {
+        eprintln!("Error saving snapshot: {}", e);
+    } else {
+        println!("Database snapshot saved successfully.");
+    }
+
+
 }
