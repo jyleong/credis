@@ -39,13 +39,23 @@ impl CredisEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CredisStore {
     data: HashMap<String, CredisEntry>,
+    dirty: bool, // indicates if there are unsaved changes
 }
 
 impl CredisStore {
     pub fn new() -> Self {
         CredisStore {
             data: HashMap::new(),
+            dirty: false,
         }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn clear_dirty(&mut self) {
+        self.dirty = false;
     }
 
     // ── Core key operations ──────────────────────────────────────────────────
@@ -76,17 +86,26 @@ impl CredisStore {
                 expiry: expiry_timestamp,
             },
         );
+
+        self.dirty = true;
     }
 
     pub fn remove(&mut self, key: &str) -> Option<CredisEntry> {
         let result = self.data.remove(key);
+        if result.is_some() {
+            self.dirty = true;
+        }
         return result;
     }
 
     pub fn del(&mut self, keys: &[String]) -> usize {
-        keys.iter()
-            .filter(|k| self.data.remove(k.as_str()).is_some())
-            .count() // returns how many keys were actually deleted
+        let deleted = keys.iter()
+            .filter(|k| self.data.remove(k.as_str()).is_some());
+        let deleted_count = deleted.count();
+        if deleted_count > 0{
+            self.dirty = true;
+        }
+        return deleted_count;
     }
 
     pub fn exists(&self, keys: &[String]) -> usize {
@@ -114,6 +133,7 @@ impl CredisStore {
                 for val in values {
                     list.push_back(val);
                 }
+                self.dirty = true;
                 Ok(list.len())
             }
             _ => Err("WRONGTYPE Operation against a key holding the wrong kind of value"),
@@ -132,6 +152,7 @@ impl CredisStore {
                 for val in values {
                     list.push_front(val);
                 }
+                self.dirty = true;
                 Ok(list.len())
             }
             _ => Err("WRONGTYPE Operation against a key holding the wrong kind of value"),
@@ -172,6 +193,7 @@ impl CredisStore {
         match &mut credis_entry.value {
             CredisValue::HashMap(map) => {
                 let is_new_field = map.insert(field.to_string(), value).is_none();
+                self.dirty = true;
                 Ok(is_new_field)
             }
             _ => Err("WRONGTYPE Operation against a key holding the wrong kind of value"),
@@ -198,6 +220,9 @@ impl CredisStore {
                         if hash.remove(&field).is_some() {
                             deleted_count += 1;
                         }
+                    }
+                    if deleted_count > 0 {
+                        self.dirty = true;
                     }
                     Ok(deleted_count)
                 }

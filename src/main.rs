@@ -220,6 +220,10 @@ async fn save_db_snapshot(db: &SharedDB) {
     println!("Saving DB snapshot...");
 
     let db_lock = db.lock().await;
+    if !db_lock.is_dirty() {
+        println!("No changes since last snapshot, skipping save.");
+        return;
+    }
     
     let db_clone = Arc::clone(db);
     let path = DB_PATH.to_string();
